@@ -1,5 +1,6 @@
-package com.example.roleparty;
+package com.example.roleparty.game;
 
+import com.example.roleparty.util.Msg;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.format.NamedTextColor;
 
@@ -28,7 +29,6 @@ public enum Role {
 
     /** MiniMessage 형식의 색 입힌 이름, 예: <red>파괴</red> */
     public String mini() {
-        String c = NamedTextColor.NAMES.key(color);
-        return "<" + c + ">" + displayName + "</" + c + ">";
+        return Msg.colored(color, displayName);
     }
 }

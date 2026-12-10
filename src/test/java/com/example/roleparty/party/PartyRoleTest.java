@@ -1,5 +1,7 @@
-package com.example.roleparty;
+package com.example.roleparty.party;
 
+import com.example.roleparty.game.Role;
+import com.example.roleparty.util.Msg;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -117,6 +119,19 @@ class PartyRoleTest {
         assertEquals(other, party.leader());
         party.remove(other);
         assertEquals(0, party.size());
+    }
+
+    @Test
+    @DisplayName("파티 표식: A, B, C… 와 서로 다른 색, 파티원 여부")
+    void partyTagAndColor() {
+        Party a = new Party(1, UUID.randomUUID());
+        Party b = new Party(2, UUID.randomUUID());
+        assertEquals("A", a.letter());
+        assertEquals("B", b.letter());
+        assertFalse(a.color().equals(b.color()));
+        assertEquals("<gold>[A]</gold>", a.tagMini());
+        assertTrue(a.isMember(a.leader()));
+        assertFalse(a.isMember(b.leader()));
     }
 
     @Test

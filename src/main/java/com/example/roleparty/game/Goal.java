@@ -1,4 +1,4 @@
-package com.example.roleparty;
+package com.example.roleparty.game;
 
 import org.bukkit.Material;
 

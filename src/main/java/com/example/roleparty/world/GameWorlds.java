@@ -1,21 +1,19 @@
-package com.example.roleparty;
+package com.example.roleparty.world;
 
+import com.example.roleparty.config.Settings;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
-import java.util.stream.Stream;
 
 /**
  * 게임마다 새로 만드는 야생 월드(오버월드 + 네더) 관리.
@@ -24,12 +22,14 @@ import java.util.stream.Stream;
  */
 public final class GameWorlds {
 
-    private final RolePartyPlugin plugin;
+    private final Plugin plugin;
+    private final Settings settings;
     private World overworld;
     private World nether;
 
-    GameWorlds(RolePartyPlugin plugin) {
+    public GameWorlds(Plugin plugin, Settings settings) {
         this.plugin = plugin;
+        this.settings = settings;
     }
 
     public World overworld() { return overworld; }
@@ -40,19 +40,21 @@ public final class GameWorlds {
         return world != null && (world.equals(overworld) || world.equals(nether));
     }
 
-    private String prefix() {
-        return plugin.getConfig().getString("game-world-prefix", "roleparty_game");
+    private String folderPrefix() {
+        return settings.gameWorldPrefix() + "_";
     }
+
+    // ------------------------------------------------------------------ 생성 / 삭제
 
     /** 새 야생 월드 생성 (메인 스레드, 수 초 걸림). 실패하면 false */
     public boolean create() {
         if (exists()) destroy(null, false);
-        String name = prefix() + "_" + (System.currentTimeMillis() / 1000);
+        String name = folderPrefix() + (System.currentTimeMillis() / 1000);
         long seed = ThreadLocalRandom.current().nextLong();
         long started = System.currentTimeMillis();
         try {
-            overworld = new WorldCreator(name).environment(World.Environment.NORMAL).seed(seed).createWorld();
-            nether = new WorldCreator(name + "_nether").environment(World.Environment.NETHER).seed(seed).createWorld();
+            overworld = createWorld(name, World.Environment.NORMAL, seed);
+            nether = createWorld(name + "_nether", World.Environment.NETHER, seed);
         } catch (RuntimeException ex) {
             plugin.getLogger().log(Level.SEVERE, "게임 월드 생성 실패", ex);
         }
@@ -60,11 +62,15 @@ public final class GameWorlds {
             destroy(null, false);
             return false;
         }
-        overworld.setAutoSave(false);
-        nether.setAutoSave(false);
         plugin.getLogger().info("게임 월드 생성: " + overworld.getName() + " (+ nether), seed=" + seed
                 + ", " + (System.currentTimeMillis() - started) + "ms, 폴더=" + overworld.getWorldFolder());
         return true;
+    }
+
+    private static World createWorld(String name, World.Environment env, long seed) {
+        World world = new WorldCreator(name).environment(env).seed(seed).createWorld();
+        if (world != null) world.setAutoSave(false);
+        return world;
     }
 
     /**
@@ -90,9 +96,9 @@ public final class GameWorlds {
             }
         }
         if (async) {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> deleteWithRetry(folders));
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> deleteFolders(folders));
         } else {
-            deleteWithRetry(folders);
+            deleteFolders(folders);
         }
     }
 
@@ -101,52 +107,67 @@ public final class GameWorlds {
         // Paper 26 은 추가 월드를 <기본월드>/dimensions/<namespace>/<이름> 에 저장한다. 예전 방식(서버 폴더 바로 아래)도 함께 확인.
         List<File> parents = new ArrayList<>();
         parents.add(Bukkit.getWorldContainer());
-        File dimensions = new File(Bukkit.getWorlds().getFirst().getWorldFolder(), "dimensions");
-        File[] namespaces = dimensions.listFiles(File::isDirectory);
+        File[] namespaces = new File(Bukkit.getWorlds().getFirst().getWorldFolder(), "dimensions").listFiles(File::isDirectory);
         if (namespaces != null) parents.addAll(List.of(namespaces));
 
         List<Path> folders = new ArrayList<>();
         for (File parent : parents) {
-            File[] dirs = parent.listFiles(f -> f.isDirectory() && f.getName().startsWith(prefix() + "_"));
+            File[] dirs = parent.listFiles(f -> f.isDirectory() && f.getName().startsWith(folderPrefix()));
             if (dirs == null) continue;
             for (File dir : dirs) {
                 if (Bukkit.getWorld(dir.getName()) == null) folders.add(dir.toPath());
             }
         }
-        if (!folders.isEmpty()) deleteWithRetry(folders);
+        if (!folders.isEmpty()) deleteFolders(folders);
     }
 
-    private void deleteWithRetry(List<Path> folders) {
-        for (Path folder : folders) {
-            // 안전장치: 게임 월드 이름 규칙에 맞는 폴더만 지운다 (대기실·본 월드 보호)
-            Path fileName = folder.getFileName();
-            if (fileName == null || !fileName.toString().startsWith(prefix() + "_")) {
-                plugin.getLogger().warning("게임 월드 폴더가 아니어서 삭제하지 않음: " + folder);
-                continue;
-            }
-            boolean deleted = false;
-            for (int attempt = 1; attempt <= 5 && !deleted; attempt++) {
-                try {
-                    deleteRecursively(folder);
-                    deleted = true;
-                } catch (IOException ex) {
-                    try {
-                        Thread.sleep(1000L * attempt);  // 파일 잠금이 풀릴 때까지 대기
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
-            }
-            plugin.getLogger().info((deleted ? "게임 월드 삭제 완료: " : "게임 월드 삭제 실패 (다음 시작 때 재시도): ") + folder);
-        }
+    private void deleteFolders(List<Path> folders) {
+        // 안전장치: 게임 월드 이름 규칙에 맞는 폴더만 지운다 (대기실·본 월드 보호)
+        WorldFiles.delete(folders,
+                f -> f.getFileName() != null && f.getFileName().toString().startsWith(folderPrefix()),
+                plugin.getLogger());
     }
 
-    private static void deleteRecursively(Path root) throws IOException {
-        if (!Files.exists(root)) return;
-        try (Stream<Path> walk = Files.walk(root)) {
-            List<Path> paths = walk.sorted(Comparator.reverseOrder()).toList();
-            for (Path p : paths) Files.deleteIfExists(p);
+    // ------------------------------------------------------------------ 위치 계산
+
+    /**
+     * index 번째 파티의 시작 지점: 스폰을 중심으로 원 위에 고르게 배치.
+     * 바다·용암 위면 같은 방향으로 32블럭씩 최대 12번 밀어 육지를 찾는다.
+     */
+    public Location partySpawn(int index, int total, double distance) {
+        World world = overworld;
+        Location center = world.getSpawnLocation();
+        double angle = 2 * Math.PI * index / total;
+        double x = center.getX() + Math.cos(angle) * distance;
+        double z = center.getZ() + Math.sin(angle) * distance;
+
+        Location fallback = null;
+        for (int step = 0; step < 12; step++) {
+            int bx = (int) Math.round(x + Math.cos(angle) * 32 * step);
+            int bz = (int) Math.round(z + Math.sin(angle) * 32 * step);
+            var top = world.getHighestBlockAt(bx, bz);
+            Location loc = new Location(world, bx + 0.5, top.getY() + 1, bz + 0.5);
+            if (fallback == null) fallback = loc;
+            if (!top.isLiquid()) return loc;
         }
+        return fallback;
+    }
+
+    /** 게임 오버월드 ↔ 게임 네더 포탈 목적지 (8:1). 게임 월드가 아니면 null. 주변 포탈 검색/생성은 서버가 처리 */
+    public Location netherPortalTarget(Location from) {
+        World target;
+        double scale;
+        if (from.getWorld().equals(overworld)) {
+            target = nether;
+            scale = 1.0 / 8.0;
+        } else if (from.getWorld().equals(nether)) {
+            target = overworld;
+            scale = 8.0;
+        } else {
+            return null;
+        }
+        if (target == null) return null;
+        double y = Math.clamp(from.getY(), target.getMinHeight() + 1, target.getMinHeight() + target.getLogicalHeight() - 2);
+        return new Location(target, from.getX() * scale, y, from.getZ() * scale, from.getYaw(), from.getPitch());
     }
 }

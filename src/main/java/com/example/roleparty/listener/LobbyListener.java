@@ -1,0 +1,138 @@
+package com.example.roleparty.listener;
+
+import com.example.roleparty.game.GameManager;
+import com.example.roleparty.lobby.LobbyService;
+import com.example.roleparty.party.Party;
+import com.example.roleparty.party.PartyManager;
+import com.example.roleparty.util.Msg;
+import com.example.roleparty.util.Permissions;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.FoodLevelChangeEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+
+/**
+ * 대기실 / 접속 / 리스폰
+ *  - 대기실: 피해·배고픔 없음, 관리자 외 블럭 부수기/놓기 금지, 콜로세움 밖으로 이동 불가
+ *  - 접속: 게임 중인 파티원은 게임 월드로, 나머지는 대기실로
+ *  - 리스폰: 게임 중 파티원은 게임 월드(침대 또는 파티 시작 지점), 그 외 대기실
+ */
+public final class LobbyListener implements Listener {
+
+    private final GameManager game;
+    private final LobbyService lobby;
+    private final PartyManager parties;
+
+    public LobbyListener(GameManager game, PartyManager parties) {
+        this.game = game;
+        this.lobby = game.lobby();
+        this.parties = parties;
+    }
+
+    // ---------------------------------------------------------------- 접속 / 리스폰
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        if (game.isPlaying(p)) {
+            // 게임 도중 다시 들어온 파티원: 게임 월드에 있으면 그대로, 아니면 파티 시작 지점으로
+            Party party = parties.get(p);
+            if (!game.worlds().isGameWorld(p.getWorld()) && party.spawn() != null) p.teleport(party.spawn());
+            return;
+        }
+        // 게임과 무관하거나 이미 끝난 게임 월드에 남아 있던 사람 → 대기실
+        if (!lobby.isLobbyWorld(p.getWorld()) || game.worlds().isGameWorld(p.getWorld())) {
+            lobby.send(p);
+            return;
+        }
+        lobby.applyGameMode(p);
+        if (!lobby.isInsideArea(p.getLocation())) p.teleport(lobby.location());
+    }
+
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onRespawn(PlayerRespawnEvent e) {
+        Player p = e.getPlayer();
+        if (!game.isPlaying(p)) {
+            e.setRespawnLocation(lobby.location());
+            return;
+        }
+        boolean bedInGame = (e.isBedSpawn() || e.isAnchorSpawn())
+                && game.worlds().isGameWorld(e.getRespawnLocation().getWorld());
+        Party party = parties.get(p);
+        if (!bedInGame && party.spawn() != null) e.setRespawnLocation(party.spawn());
+    }
+
+    // ---------------------------------------------------------------- 대기실 보호
+
+    private boolean inLobby(World world) {
+        return lobby.isLobbyWorld(world);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onDamage(EntityDamageEvent e) {
+        if (!(e.getEntity() instanceof Player p) || !inLobby(p.getWorld())) return;
+        e.setCancelled(true);
+        if (e.getCause() == EntityDamageEvent.DamageCause.VOID) p.teleport(lobby.location());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onFood(FoodLevelChangeEvent e) {
+        if (e.getEntity() instanceof Player p && inLobby(p.getWorld())) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onBreak(BlockBreakEvent e) { protectBlocks(e.getPlayer(), e.getBlock().getWorld(), e); }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onPlace(BlockPlaceEvent e) { protectBlocks(e.getPlayer(), e.getBlock().getWorld(), e); }
+
+    private void protectBlocks(Player p, World world, Cancellable e) {
+        if (inLobby(world) && !p.hasPermission(Permissions.ADMIN)) e.setCancelled(true);
+    }
+
+    // ---------------------------------------------------------------- 콜로세움 밖으로 못 나감
+
+    /** 관리자가 크리에이티브/관전 모드일 때만 자유 이동 (대기실 꾸미기용) */
+    private static boolean bypass(Player p) {
+        return p.hasPermission(Permissions.ADMIN)
+                && (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR);
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onMove(PlayerMoveEvent e) {
+        if (!e.hasChangedBlock()) return;
+        Player p = e.getPlayer();
+        if (!inLobby(p.getWorld()) || bypass(p) || lobby.isInsideArea(e.getTo())) return;
+
+        if (lobby.isInsideArea(e.getFrom())) {
+            Location back = e.getFrom().clone();
+            back.setYaw(e.getTo().getYaw());
+            back.setPitch(e.getTo().getPitch());
+            e.setTo(back);
+        } else {
+            e.setTo(lobby.location());
+        }
+        p.sendActionBar(Msg.mm("<red>콜로세움 밖으로는 나갈 수 없습니다."));
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent e) {
+        // 엔더진주·후렴과 등으로 대기실 밖으로 나가는 것 방지 (플러그인/명령어 이동은 허용)
+        PlayerTeleportEvent.TeleportCause cause = e.getCause();
+        if (cause == PlayerTeleportEvent.TeleportCause.PLUGIN || cause == PlayerTeleportEvent.TeleportCause.COMMAND) return;
+        Location to = e.getTo();
+        if (inLobby(to.getWorld()) && !bypass(e.getPlayer()) && !lobby.isInsideArea(to)) e.setCancelled(true);
+    }
+}

@@ -1,5 +1,7 @@
-package com.example.roleparty;
+package com.example.roleparty.listener;
 
+import com.example.roleparty.game.GameManager;
+import com.example.roleparty.game.Role;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -15,7 +17,6 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.hanging.HangingBreakByEntityEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
-import org.bukkit.projectiles.ProjectileSource;
 
 import java.util.Set;
 
@@ -31,46 +32,37 @@ public final class RoleListener implements Listener {
 
     private final GameManager game;
 
-    RoleListener(GameManager game) {
+    public RoleListener(GameManager game) {
         this.game = game;
     }
 
-    /** 역할이 없으면 이벤트 취소 + 페널티. @return 허용되면 true */
-    private boolean require(Player player, Role role, Cancellable event) {
+    /** 역할이 없으면 이벤트 취소 + 페널티 */
+    private void require(Player player, Role role, Cancellable event) {
+        if (player == null) return;
         Set<Role> roles = game.rolesOf(player);
-        if (roles == null || roles.contains(role)) return true;
+        if (roles == null || roles.contains(role)) return;
         event.setCancelled(true);
         game.penalize(player, role);
-        return false;
     }
 
     // ---------------------------------------------------------------- 파괴
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
-    public void onBlockDamage(BlockDamageEvent e) {
-        require(e.getPlayer(), Role.BREAKER, e);
-    }
+    public void onBlockDamage(BlockDamageEvent e) { require(e.getPlayer(), Role.BREAKER, e); }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
-    public void onBlockBreak(BlockBreakEvent e) {
-        require(e.getPlayer(), Role.BREAKER, e);
-    }
+    public void onBlockBreak(BlockBreakEvent e) { require(e.getPlayer(), Role.BREAKER, e); }
 
     // ---------------------------------------------------------------- 설치
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
-    public void onBlockPlace(BlockPlaceEvent e) {
-        require(e.getPlayer(), Role.BUILDER, e);
-    }
+    public void onBlockPlace(BlockPlaceEvent e) { require(e.getPlayer(), Role.BUILDER, e); }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
-    public void onBucketEmpty(PlayerBucketEmptyEvent e) {
-        require(e.getPlayer(), Role.BUILDER, e);
-    }
+    public void onBucketEmpty(PlayerBucketEmptyEvent e) { require(e.getPlayer(), Role.BUILDER, e); }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onIgnite(BlockIgniteEvent e) {
-        if (e.getPlayer() == null) return;
         if (e.getCause() == BlockIgniteEvent.IgniteCause.FLINT_AND_STEEL
                 || e.getCause() == BlockIgniteEvent.IgniteCause.FIREBALL) {
             require(e.getPlayer(), Role.BUILDER, e);
@@ -81,8 +73,7 @@ public final class RoleListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onInteractEntity(PlayerInteractEntityEvent e) {
-        if (e.getRightClicked() instanceof Player) return;
-        require(e.getPlayer(), Role.ENTITY, e);
+        if (!(e.getRightClicked() instanceof Player)) require(e.getPlayer(), Role.ENTITY, e);
     }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
@@ -99,17 +90,13 @@ public final class RoleListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onHangingBreak(HangingBreakByEntityEvent e) {
-        Player remover = playerOf(e.getRemover());
-        if (remover != null) require(remover, Role.ENTITY, e);
+        require(playerOf(e.getRemover()), Role.ENTITY, e);
     }
 
     /** 직접 공격한 플레이어 또는 발사체를 쏜 플레이어 */
     private static Player playerOf(Entity entity) {
         if (entity instanceof Player p) return p;
-        if (entity instanceof Projectile proj) {
-            ProjectileSource shooter = proj.getShooter();
-            if (shooter instanceof Player p) return p;
-        }
+        if (entity instanceof Projectile proj && proj.getShooter() instanceof Player p) return p;
         return null;
     }
 }

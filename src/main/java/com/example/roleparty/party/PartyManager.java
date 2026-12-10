@@ -1,31 +1,32 @@
-package com.example.roleparty;
+package com.example.roleparty.party;
 
+import com.example.roleparty.config.Settings;
 import org.bukkit.entity.Player;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /** 파티 생성·초대·탈퇴 관리. 결과 메시지는 호출한 쪽(명령어)에서 보낸다. */
 public final class PartyManager {
 
-    private final RolePartyPlugin plugin;
-    private final List<Party> parties = new ArrayList<>();
-    private final Map<UUID, Party> byPlayer = new HashMap<>();
-    /** 초대받은 사람 -> 초대한 파티 */
+    private final Settings settings;
+    private final List<Party> parties = new CopyOnWriteArrayList<>();
+    // 채팅 이벤트(비동기 스레드)에서도 조회하므로 ConcurrentHashMap
+    private final Map<UUID, Party> byPlayer = new ConcurrentHashMap<>();
+    /** 초대받은 사람 → 초대한 파티 */
     private final Map<UUID, Party> invites = new HashMap<>();
     private int nextId = 1;
 
-    PartyManager(RolePartyPlugin plugin) {
-        this.plugin = plugin;
+    public PartyManager(Settings settings) {
+        this.settings = settings;
     }
 
-    public int maxSize() {
-        return Math.max(1, plugin.getConfig().getInt("party-size", 3));
-    }
+    public int maxSize() { return settings.partySize(); }
 
     public List<Party> parties() { return Collections.unmodifiableList(parties); }
 
@@ -44,7 +45,7 @@ public final class PartyManager {
         invites.put(target.getUniqueId(), party);
     }
 
-    /** @return 합류한 파티, 초대가 없거나 파티가 사라졌으면 null */
+    /** @return 합류한 파티, 초대가 없거나 파티가 사라졌거나 가득 찼으면 null */
     public Party accept(Player player) {
         Party party = invites.remove(player.getUniqueId());
         if (party == null || !parties.contains(party) || party.size() >= maxSize()) return null;

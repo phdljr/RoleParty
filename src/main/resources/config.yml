@@ -31,6 +31,11 @@ return-delay-seconds: 10
 game-world-prefix: roleparty_game
 
 lobby:
+  # true: 공허 월드에 콜로세움을 자동으로 지어 대기실로 사용 (밖으로 나갈 수 없음)
+  # false: 서버 기본 월드를 대기실로 사용
+  colosseum: true
+  # 콜로세움 대기실 월드 이름 (게임 월드 이름 앞부분과 겹치지 않게)
+  world-name: roleparty_lobby
   # 대기실 게임모드 (관리자 권한이 없는 사람에게 적용)
   gamemode: ADVENTURE
-  # 대기실 위치는 게임 안에서 /game setlobby 로 지정 (지정 전에는 기본 월드 스폰)
+  # 처음 오는 위치는 경기장 중앙. 바꾸려면 콜로세움 안에서 /game setlobby

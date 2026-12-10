@@ -1,5 +1,9 @@
-package com.example.roleparty;
+package com.example.roleparty.listener;
 
+import com.example.roleparty.game.GameManager;
+import com.example.roleparty.game.Goal;
+import com.example.roleparty.party.Party;
+import com.example.roleparty.party.PartyManager;
 import io.papermc.paper.event.player.PlayerTradeEvent;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
@@ -21,13 +25,19 @@ public final class GoalListener implements Listener {
     private final GameManager game;
     private final PartyManager parties;
 
-    GoalListener(GameManager game, PartyManager parties) {
+    public GoalListener(GameManager game, PartyManager parties) {
         this.game = game;
         this.parties = parties;
     }
 
     private boolean active(Goal goal) {
         return game.isRunning() && game.goal() == goal;
+    }
+
+    /** 파티원이면 우승 처리 */
+    private void achieve(Player player) {
+        Party party = parties.get(player);
+        if (party != null) game.win(party, player);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -44,24 +54,20 @@ public final class GoalListener implements Listener {
                 nearest = p;
             }
         }
-        if (nearest != null) game.win(parties.get(nearest), nearest);
+        if (nearest != null) achieve(nearest);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChangeWorld(PlayerChangedWorldEvent e) {
-        if (!active(Goal.ENTER_NETHER)) return;
-        Player p = e.getPlayer();
-        Party party = parties.get(p);
-        if (party != null && p.getWorld().getEnvironment() == World.Environment.NETHER
-                && game.worlds().isGameWorld(p.getWorld())) {
-            game.win(party, p);
+        World world = e.getPlayer().getWorld();
+        if (active(Goal.ENTER_NETHER) && world.getEnvironment() == World.Environment.NETHER
+                && game.worlds().isGameWorld(world)) {
+            achieve(e.getPlayer());
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTrade(PlayerTradeEvent e) {
-        if (!active(Goal.VILLAGER_TRADE)) return;
-        Party party = parties.get(e.getPlayer());
-        if (party != null) game.win(party, e.getPlayer());
+        if (active(Goal.VILLAGER_TRADE)) achieve(e.getPlayer());
     }
 }
