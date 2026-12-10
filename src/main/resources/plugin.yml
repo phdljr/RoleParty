@@ -1,0 +1,10 @@
+name: RoleParty
+version: '${version}'
+main: com.example.roleparty.RolePartyPlugin
+api-version: '26.3'
+description: 3인 파티 역할 교대 레이스 미니게임
+author: example
+permissions:
+  roleparty.admin:
+    description: /game 명령어 (게임 시작·중지·관리)
+    default: op
