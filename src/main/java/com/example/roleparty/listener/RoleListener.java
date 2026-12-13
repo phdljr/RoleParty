@@ -2,9 +2,9 @@ package com.example.roleparty.listener;
 
 import com.example.roleparty.game.GameManager;
 import com.example.roleparty.game.Role;
+import com.example.roleparty.util.Attackers;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Projectile;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -78,11 +78,11 @@ public final class RoleListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onDamage(EntityDamageByEntityEvent e) {
-        Player attacker = playerOf(e.getDamager());
+        Player attacker = Attackers.of(e.getDamager());
         if (attacker == null) return;
         if (e.getEntity() instanceof Player) {
-            // 게임 중 PvP 금지 (같은 파티·다른 파티 모두)
-            if (game.isRunning()) e.setCancelled(true);
+            // 게임 월드에서는 PvP 금지 (같은 파티·다른 파티 모두). 대기실 PvP 는 LobbyListener 가 설정에 따라 처리
+            if (game.worlds().isGameWorld(e.getEntity().getWorld())) e.setCancelled(true);
             return;
         }
         require(attacker, Role.ENTITY, e);
@@ -90,13 +90,6 @@ public final class RoleListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onHangingBreak(HangingBreakByEntityEvent e) {
-        require(playerOf(e.getRemover()), Role.ENTITY, e);
-    }
-
-    /** 직접 공격한 플레이어 또는 발사체를 쏜 플레이어 */
-    private static Player playerOf(Entity entity) {
-        if (entity instanceof Player p) return p;
-        if (entity instanceof Projectile proj && proj.getShooter() instanceof Player p) return p;
-        return null;
+        require(Attackers.of(e.getRemover()), Role.ENTITY, e);
     }
 }

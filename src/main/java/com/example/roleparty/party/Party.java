@@ -1,6 +1,7 @@
 package com.example.roleparty.party;
 
 import com.example.roleparty.game.Role;
+import com.example.roleparty.game.RoleAssignment;
 import com.example.roleparty.util.Msg;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -8,8 +9,8 @@ import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -17,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 /** 파티 하나: 파티원 목록(더미 포함), 리더, 표식·색, 시작 지점, 역할 배정 규칙 */
 public final class Party {
@@ -85,8 +87,16 @@ public final class Party {
     public String dummyName(UUID uuid) { return dummies.get(uuid); }
     public int dummyCount() { return dummies.size(); }
 
+    /** 실제 플레이어 파티원에게 파티장 넘기기. @return 넘겼으면 true */
+    boolean setLeader(UUID uuid) {
+        if (!members.contains(uuid) || dummies.containsKey(uuid) || uuid.equals(leader)) return false;
+        leader = uuid;
+        return true;
+    }
+
     void remove(UUID uuid) {
         members.remove(uuid);
+        dummies.remove(uuid);
         if (!uuid.equals(leader)) return;
         // 실제 플레이어가 아무도 없으면 더미도 함께 정리, 있으면 첫 실제 플레이어가 리더
         members.stream().filter(m -> !dummies.containsKey(m)).findFirst().ifPresentOrElse(
@@ -104,18 +114,44 @@ public final class Party {
     // ------------------------------------------------------------------ 역할
 
     /**
-     * 교대 횟수(rotation)에 따른 이 파티원의 역할.
-     * 역할 r 은 (r + rotation) % 인원 번째 파티원이 맡는다.
-     * 3명이면 1인 1역할, 인원이 적으면 한 명이 여러 역할을 맡는다.
+     * 교대 횟수(rotation)에 따른 이 파티원의 역할 (규칙은 {@link RoleAssignment}).
+     * 3명이면 1인 1역할, 적으면 한 명이 여러 역할, 많으면 역할을 나눠 맡는다.
      */
     public Set<Role> rolesOf(UUID uuid, int rotation) {
-        int idx = members.indexOf(uuid);
-        Set<Role> roles = EnumSet.noneOf(Role.class);
-        if (idx < 0) return roles;
-        int n = members.size();
-        for (Role r : Role.values()) {
-            if ((r.ordinal() + rotation) % n == idx) roles.add(r);
+        return rolesOf(uuid, rotation, m -> true, RoleAssignment.Mode.SHARE);
+    }
+
+    public Set<Role> rolesOf(UUID uuid, int rotation, Predicate<UUID> active) {
+        return rolesOf(uuid, rotation, active, RoleAssignment.Mode.SHARE);
+    }
+
+    /**
+     * active 인 파티원끼리만 역할을 나눈다 (접속이 끊긴 파티원의 역할을 남은 사람에게 재배정할 때).
+     * active 가 아닌 파티원은 역할이 없다.
+     * @param mode 3명보다 많을 때 남는 인원 처리
+     */
+    public Set<Role> rolesOf(UUID uuid, int rotation, Predicate<UUID> active, RoleAssignment.Mode mode) {
+        List<UUID> order = members.stream().filter(active).toList();
+        return RoleAssignment.roles(order.indexOf(uuid), order.size(), rotation, mode);
+    }
+
+    /** 이 역할을 맡은 파티원들 (파티원 순서대로, active 인 파티원이 없으면 빈 목록) */
+    public List<UUID> holdersOf(Role role, int rotation, Predicate<UUID> active, RoleAssignment.Mode mode) {
+        List<UUID> order = members.stream().filter(active).toList();
+        List<UUID> holders = new ArrayList<>();
+        for (int i = 0; i < order.size(); i++) {
+            if (RoleAssignment.roles(i, order.size(), rotation, mode).contains(role)) holders.add(order.get(i));
         }
-        return roles;
+        return holders;
+    }
+
+    /** 역할이 하나도 없는 파티원들 = 지원 (SUPPORT 방식에서 3명 초과일 때) */
+    public List<UUID> supporters(int rotation, Predicate<UUID> active, RoleAssignment.Mode mode) {
+        List<UUID> order = members.stream().filter(active).toList();
+        List<UUID> result = new ArrayList<>();
+        for (int i = 0; i < order.size(); i++) {
+            if (RoleAssignment.roles(i, order.size(), rotation, mode).isEmpty()) result.add(order.get(i));
+        }
+        return result;
     }
 }

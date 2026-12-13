@@ -4,9 +4,11 @@ import com.example.roleparty.config.Settings;
 import com.example.roleparty.lobby.LobbyService;
 import com.example.roleparty.party.Party;
 import com.example.roleparty.party.PartyManager;
+import com.example.roleparty.party.PartyService;
 import com.example.roleparty.util.Msg;
 import com.example.roleparty.util.PlayerStates;
 import com.example.roleparty.world.GameWorlds;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -20,12 +22,18 @@ import org.bukkit.scheduler.BukkitTask;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * 게임 진행 상태 머신
- * LOBBY → (start) → COUNTDOWN: 야생 월드 생성 + 카운트다운 → RUNNING: 역할 교대·목표 체크
+ * LOBBY → (start) → COUNTDOWN: 야생 월드 생성 + 카운트다운 → RUNNING: 역할 교대·목표 체크·접속 확인
  *       → (win) → ENDING: 축하 후 → LOBBY: 대기실 귀환 + 월드 삭제
+ *
+ * 접속 끊김 처리
+ *  - 나간 파티원의 역할은 접속 중인 파티원에게 다시 나눠 준다 (돌아오면 다시 원래대로)
+ *  - 다시 들어오면 게임 월드(파티 시작 지점)로 복귀. 이번 게임에 처음 들어오는 사람은 초기화 후 합류
+ *  - 파티원 전원이 일정 시간 넘게 없으면 그 파티는 탈락. 다른 파티가 모두 탈락하면 남은 파티가 우승
  */
 public final class GameManager {
 
@@ -35,6 +43,9 @@ public final class GameManager {
     private final GameWorlds worlds;
     private final LobbyService lobby;
     private final PenaltyService penalties;
+    private final GoalPool goals;
+    private final Attendance attendance = new Attendance();
+    private final ReadyCheck ready = new ReadyCheck();
     private final RoleBossBars bars = new RoleBossBars();
 
     private GameState state = GameState.LOBBY;
@@ -51,6 +62,7 @@ public final class GameManager {
         this.worlds = worlds;
         this.lobby = lobby;
         this.penalties = new PenaltyService(settings);
+        this.goals = new GoalPool(settings::disabledGoalNames, settings::saveDisabledGoals);
     }
 
     // ------------------------------------------------------------------ 조회
@@ -63,22 +75,87 @@ public final class GameManager {
     public int elapsedSeconds() { return elapsedSeconds; }
     public GameWorlds worlds() { return worlds; }
     public LobbyService lobby() { return lobby; }
+    /** 파티별 준비 상태 (게임을 시작하면 모두 해제) */
+    public ReadyCheck readyCheck() { return ready; }
+    /** 무작위 후보 목표 관리 */
+    public GoalPool goals() { return goals; }
 
-    /** 진행 중(RUNNING/ENDING)인 게임의 파티원인지 */
+    /** 이번 게임에서 탈락한 파티인지 */
+    public boolean isEliminated(Party party) {
+        return state.inProgress() && attendance.isEliminated(party.id());
+    }
+
+    /** 파티원 전원이 접속하지 않은 시간(초) */
+    public int absentSeconds(Party party) {
+        return attendance.absentSeconds(party.id());
+    }
+
+    /** 진행 중(RUNNING/ENDING)인 게임에 참여 중인(탈락하지 않은) 파티원인지 */
     public boolean isPlaying(Player player) {
-        return state.inProgress() && parties.get(player) != null;
+        if (!state.inProgress()) return false;
+        Party party = parties.get(player);
+        return party != null && !attendance.isEliminated(party.id());
     }
 
     /** 게임 중인 파티원이면 현재 역할, 아니면 null (= 제한 없음) */
     public Set<Role> rolesOf(Player player) {
-        if (!isRunning()) return null;
-        Party party = parties.get(player);
-        return party == null ? null : party.rolesOf(player.getUniqueId(), rotation);
+        if (!isRunning() || !isPlaying(player)) return null;
+        return rolesOf(parties.get(player), player.getUniqueId());
+    }
+
+    /** 파티원의 현재 역할 (접속이 끊긴 파티원은 빼고 나눈 결과, 더미 포함) */
+    public Set<Role> rolesOf(Party party, UUID member) {
+        return party.rolesOf(member, rotation, activeIn(party), settings.extraMembersMode());
+    }
+
+    /** 교대 n번 뒤의 역할 (지금 접속 상태 기준) */
+    private Set<Role> rolesAfter(Party party, UUID member, int rotations) {
+        return party.rolesOf(member, rotation + rotations, activeIn(party), settings.extraMembersMode());
+    }
+
+    /**
+     * 역할을 나눠 받을 파티원: 접속 중인 사람과 더미.
+     * 재배정이 꺼져 있으면 접속 여부와 관계없이 모두.
+     */
+    private Predicate<UUID> activeIn(Party party) {
+        if (!settings.reassignRolesOnDisconnect()) return id -> true;
+        return id -> party.isDummy(id) || Bukkit.getPlayer(id) != null;
+    }
+
+    /**
+     * 표시용 역할 요약 (MiniMessage), 예: "파괴 Steve, Dan · 설치 Alex · 엔티티 Bob · 지원 Eve".
+     * 게임 중이 아니거나 탈락한 파티면 null.
+     */
+    public String roleSummary(Party party) {
+        if (!isRunning() || attendance.isEliminated(party.id())) return null;
+        Predicate<UUID> active = activeIn(party);
+        RoleAssignment.Mode mode = settings.extraMembersMode();
+        StringBuilder sb = new StringBuilder();
+        for (Role role : Role.values()) {
+            if (!sb.isEmpty()) sb.append(" <dark_gray>·</dark_gray> ");
+            sb.append(role.mini()).append(' ').append(names(party, party.holdersOf(role, rotation, active, mode)));
+        }
+        List<UUID> supporters = party.supporters(rotation, active, mode);
+        if (!supporters.isEmpty()) {
+            sb.append(" <dark_gray>·</dark_gray> ").append(Msg.SUPPORT).append(' ').append(names(party, supporters));
+        }
+        return sb.toString();
+    }
+
+    private static String names(Party party, List<UUID> ids) {
+        if (ids.isEmpty()) return "<gray>없음</gray>";
+        return "<white>" + ids.stream().map(id -> Msg.escape(PartyService.memberName(party, id)))
+                .collect(Collectors.joining(", ")) + "</white>";
+    }
+
+    /** viewer 가 party 의 역할을 볼 수 있는지 (설정에 따라 모두에게 / 같은 파티원에게만) */
+    public boolean rolesVisible(Party party, Party viewerParty) {
+        return settings.showRolesToAll() || party == viewerParty;
     }
 
     public void penalize(Player player, Role required) {
         Set<Role> current = rolesOf(player);
-        penalties.penalize(player, required, current == null ? Set.of() : current);
+        penalties.penalize(player, parties.get(player), required, current == null ? Set.of() : current);
     }
 
     // ------------------------------------------------------------------ 시작
@@ -91,8 +168,9 @@ public final class GameManager {
         if (!partiesReady(sender)) return;
 
         state = GameState.COUNTDOWN;
-        Goal[] goals = Goal.values();
-        Goal chosen = forcedGoal != null ? forcedGoal : goals[ThreadLocalRandom.current().nextInt(goals.length)];
+        ready.clear();
+        // 직접 지정한 목표는 꺼져 있어도 허용
+        Goal chosen = forcedGoal != null ? forcedGoal : goals.random();
 
         Msg.broadcast("<yellow>새 야생 월드를 만드는 중입니다... <gray>(잠시 서버가 멈출 수 있습니다)");
         // 메시지가 먼저 전송되도록 다음 틱에 생성
@@ -107,6 +185,25 @@ public final class GameManager {
         }, 2L);
     }
 
+    /**
+     * 이 파티가 게임을 시작할 수 없는 이유 (MiniMessage, 이름은 이스케이프됨). 시작할 수 있으면 null.
+     * 관리자 시작(/game start)과 플레이어 준비(/party ready)가 같은 기준을 쓴다.
+     */
+    public String startProblem(Party party) {
+        String name = Msg.escape(party.name());
+        String offline = party.members().stream()
+                .filter(id -> !party.isDummy(id) && Bukkit.getPlayer(id) == null)
+                .map(id -> Msg.escape(PartyService.memberName(party, id)))
+                .collect(Collectors.joining(", "));
+        if (!offline.isEmpty()) {
+            return name + "의 " + offline + "님이 접속해 있지 않습니다. <gray>(파티장이 /party 메뉴에서 강퇴하거나 접속을 기다리세요)";
+        }
+        if (settings.requireFullParty() && party.size() < parties.maxSize()) {
+            return name + " 인원이 부족합니다 (" + party.size() + "/" + parties.maxSize() + ").";
+        }
+        return null;
+    }
+
     private boolean partiesReady(CommandSender sender) {
         List<Party> list = parties.parties();
         if (list.isEmpty()) {
@@ -114,13 +211,9 @@ public final class GameManager {
             return false;
         }
         for (Party party : list) {
-            if (party.onlineMembers().size() + party.dummyCount() != party.size()) {
-                Msg.send(sender, "<red><party>에 접속하지 않은 파티원이 있습니다.", Msg.p("party", party.name()));
-                return false;
-            }
-            if (settings.requireFullParty() && party.size() < parties.maxSize()) {
-                Msg.send(sender, "<red><party> 인원이 부족합니다 (<n>/<max>). 테스트라면 config 의 require-full-party 를 false 로.",
-                        Msg.p("party", party.name()), Msg.p("n", party.size()), Msg.p("max", parties.maxSize()));
+            String problem = startProblem(party);
+            if (problem != null) {
+                Msg.send(sender, "<red>" + problem);
                 return false;
             }
         }
@@ -158,16 +251,12 @@ public final class GameManager {
         }
 
         List<Party> list = parties.parties();
+        attendance.reset(list.size());
         for (int i = 0; i < list.size(); i++) {
             Party party = list.get(i);
-            Location spawn = worlds.partySpawn(i, list.size(), settings.spawnDistance());
-            party.setSpawn(spawn);
-            for (Player p : party.onlineMembers()) {
-                if (settings.resetPlayersOnStart()) PlayerStates.reset(p, GameMode.SURVIVAL);
-                else p.setGameMode(GameMode.SURVIVAL);
-                p.teleport(spawn);
-                p.setRespawnLocation(spawn, true);
-            }
+            party.setSpawn(worlds.partySpawn(i, list.size(), settings.spawnDistance()));
+            // 카운트다운 중에 나간 사람은 다시 들어올 때 합류 처리
+            for (Player p : party.onlineMembers()) enterGame(p, party);
         }
 
         state = GameState.RUNNING;
@@ -176,14 +265,26 @@ public final class GameManager {
             Msg.title(p, "<gold><bold>게임 시작!", "<yellow>목표: <white><goal>", Msg.NORMAL, Msg.p("goal", goal.displayName()));
             p.playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 0.6f, 1.2f);
         }
-        Msg.broadcast("<yellow>이번 목표: <white><bold><goal></bold></white> <gray>(<desc>)",
-                Msg.p("goal", goal.displayName()), Msg.p("desc", goal.description()));
+        Msg.broadcast("<yellow>이번 목표: <white><bold><goal></bold></white> <gray>(<desc>) · 난이도 <tier>",
+                Msg.p("goal", goal.displayName()), Msg.p("desc", goal.description()), Msg.pm("tier", goal.tier().mini()));
         Msg.broadcast("<gray>역할은 <white><t></white>마다 교대됩니다. 역할 밖 행동은 막히고 하트 1칸이 깎입니다.",
                 Msg.p("t", Msg.time(settings.rotationSeconds())));
-        for (Party party : list) announceRoles(party, false);
+        for (Party party : list) announceRoles(party, "<gold>내 역할", false);
 
         task = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
         tick();
+    }
+
+    /** 파티원을 게임에 들여보냄: 초기화(설정 시) · 생존 모드 · 파티 시작 지점 */
+    private void enterGame(Player p, Party party) {
+        if (settings.resetPlayersOnStart()) PlayerStates.reset(p, GameMode.SURVIVAL);
+        else p.setGameMode(GameMode.SURVIVAL);
+        Location spawn = party.spawn();
+        if (spawn != null) {
+            p.teleport(spawn);
+            p.setRespawnLocation(spawn, true);
+        }
+        attendance.markJoined(p.getUniqueId());
     }
 
     // ------------------------------------------------------------------ 진행
@@ -197,13 +298,14 @@ public final class GameManager {
         if (secondsUntilRotate <= 0) rotate();
 
         updateBars();
-        checkInventoryGoal();
+        checkStateGoal();
+        if (isRunning()) checkAttendance();
     }
 
     private void warnRotation() {
-        for (Party party : parties.parties()) {
+        for (Party party : activeParties()) {
             for (Player p : party.onlineMembers()) {
-                Set<Role> next = party.rolesOf(p.getUniqueId(), rotation + 1);
+                Set<Role> next = rolesAfter(party, p.getUniqueId(), 1);
                 Msg.send(p, "<yellow><sec>초 후 역할 교대! 다음 역할: <next>",
                         Msg.p("sec", secondsUntilRotate), Msg.pm("next", Msg.roles(next)));
                 p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1f, 1.5f);
@@ -216,30 +318,39 @@ public final class GameManager {
         if (!isRunning()) return;
         rotation++;
         secondsUntilRotate = settings.rotationSeconds();
-        for (Party party : parties.parties()) announceRoles(party, true);
+        for (Party party : activeParties()) announceRoles(party, "<yellow>역할 교대!", true);
         updateBars();
     }
 
-    private void announceRoles(Party party, boolean rotated) {
+    /** 파티원 모두에게 지금 역할을 알림 (타이틀 + 채팅에 파티 전체 역할) */
+    private void announceRoles(Party party, String header, boolean sound) {
+        String summary = roleSummary(party);
         for (Player p : party.onlineMembers()) {
-            Set<Role> roles = party.rolesOf(p.getUniqueId(), rotation);
-            String desc = String.join(" / ", roles.stream().map(Role::description).toList());
-            Msg.title(p, rotated ? "<yellow>역할 교대!" : "<gold>내 역할", "<roles> <gray>- <desc>", Msg.NORMAL,
+            Set<Role> roles = rolesOf(party, p.getUniqueId());
+            String desc = Msg.roleDescription(roles);
+            Msg.title(p, header, "<roles> <gray>- <desc>", Msg.NORMAL,
                     Msg.pm("roles", Msg.roles(roles)), Msg.p("desc", desc));
             Msg.send(p, "내 역할: <roles> <gray>(<desc>)", Msg.pm("roles", Msg.roles(roles)), Msg.p("desc", desc));
-            if (rotated) p.playSound(p.getLocation(), Sound.BLOCK_BELL_USE, 1f, 1f);
+            if (summary != null) Msg.send(p, "<gray>파티 역할: <summary>", Msg.pm("summary", summary));
+            if (sound) p.playSound(p.getLocation(), Sound.BLOCK_BELL_USE, 1f, 1f);
         }
     }
 
     private void updateBars() {
-        bars.update(parties.parties(), rotation, secondsUntilRotate, settings.rotationSeconds(), goal);
+        bars.update(activeParties(), this::rolesOf, secondsUntilRotate, settings.rotationSeconds(), goal);
     }
 
-    private void checkInventoryGoal() {
-        if (goal == null || goal.inventoryItem() == null) return;
-        for (Party party : parties.parties()) {
+    /** 탈락하지 않은 파티 */
+    private List<Party> activeParties() {
+        return parties.parties().stream().filter(p -> !attendance.isEliminated(p.id())).toList();
+    }
+
+    /** 인벤토리·장비·위치처럼 상태로 판정하는 목표 확인 (매초, 게임 월드에 있는 파티원만) */
+    private void checkStateGoal() {
+        if (goal == null || !goal.checkedByState()) return;
+        for (Party party : activeParties()) {
             for (Player p : party.onlineMembers()) {
-                if (p.getInventory().contains(goal.inventoryItem())) {
+                if (worlds.isGameWorld(p.getWorld()) && goal.achievedBy(p)) {
                     win(party, p);
                     return;
                 }
@@ -247,20 +358,120 @@ public final class GameManager {
         }
     }
 
+    // ------------------------------------------------------------------ 접속 끊김 · 재접속
+
+    /** 파티원 전원 부재 시간 확인 → 탈락 처리, 남은 파티 수에 따라 게임 종료 */
+    private void checkAttendance() {
+        int forfeit = settings.forfeitSeconds();
+        for (Party party : activeParties()) {
+            Attendance.Status status = attendance.tick(party.id(), !party.onlineMembers().isEmpty(), forfeit);
+            if (status == Attendance.Status.ELIMINATED) {
+                Msg.broadcast("<red><party>는 파티원이 모두 돌아오지 않아 탈락했습니다.", Msg.p("party", party.name()));
+            } else if (status == Attendance.Status.ABSENT && forfeit > 0) {
+                int left = forfeit - attendance.absentSeconds(party.id());
+                if (left == 60 || left == 10) {
+                    Msg.broadcast("<yellow><party> 파티원이 <sec>초 안에 돌아오지 않으면 탈락합니다.",
+                            Msg.p("party", party.name()), Msg.p("sec", left));
+                }
+            }
+        }
+
+        List<Party> remaining = activeParties();
+        if (remaining.isEmpty()) {
+            Msg.broadcast("<red>모든 파티가 탈락해 게임을 끝냅니다.");
+            end(true);
+        } else if (remaining.size() == 1 && attendance.startingParties() >= 2) {
+            finish(remaining.getFirst(), "다른 파티가 모두 탈락", null);
+        }
+    }
+
+    /** 게임 중 파티원이 나갈 때 (PlayerQuitEvent, 아직 접속 목록에 남아 있는 시점) */
+    public void handleQuit(Player player) {
+        if (!isRunning() || !isPlaying(player)) return;
+        Party party = parties.get(player);
+        boolean last = party.onlineMembers().stream().allMatch(p -> p.equals(player));
+        sendParty(party, player, "<yellow><name>님이 게임에서 나갔습니다.", Msg.p("name", player.getName()));
+
+        if (last) {
+            int forfeit = settings.forfeitSeconds();
+            if (forfeit > 0) {
+                Msg.broadcast("<yellow><party> 파티원이 모두 나갔습니다. <gray><t> 안에 아무도 돌아오지 않으면 탈락합니다.",
+                        Msg.p("party", party.name()), Msg.p("t", Msg.time(forfeit)));
+            }
+        } else if (settings.reassignRolesOnDisconnect()) {
+            // 나간 사람이 접속 목록에서 빠진 뒤 다시 나눠야 하므로 다음 틱에
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!isRunning() || attendance.isEliminated(party.id())) return;
+                announceRoles(party, "<aqua>역할 재배정", true);
+                updateBars();
+            });
+        }
+    }
+
+    /** 게임 중인 파티원이 다시 들어올 때 (PlayerJoinEvent) */
+    public void handleJoin(Player player) {
+        Party party = parties.get(player);
+        if (party == null) return;
+        if (state == GameState.ENDING) {
+            if (!worlds.isGameWorld(player.getWorld()) && party.spawn() != null) player.teleport(party.spawn());
+            return;
+        }
+        if (!isRunning()) return;
+
+        boolean first = !attendance.hasJoined(player.getUniqueId());
+        if (first) {
+            enterGame(player, party);
+        } else {
+            if (!worlds.isGameWorld(player.getWorld()) && party.spawn() != null) player.teleport(party.spawn());
+            if (player.getGameMode() == GameMode.ADVENTURE) player.setGameMode(GameMode.SURVIVAL);
+        }
+
+        sendParty(party, player, "<green><name>님이 " + (first ? "게임에 합류했습니다." : "돌아왔습니다."),
+                Msg.p("name", player.getName()));
+        Msg.send(player, "<green>" + (first ? "진행 중인 게임에 합류했습니다." : "게임에 복귀했습니다.")
+                        + " <yellow>목표: <white><goal></white> <gray>· 경과 <t>",
+                Msg.p("goal", goal.displayName()), Msg.p("t", Msg.time(elapsedSeconds)));
+
+        if (settings.reassignRolesOnDisconnect()) announceRoles(party, "<aqua>역할 재배정", true);
+        else announceTo(party, player);
+        updateBars();
+    }
+
+    /** 한 사람에게만 지금 역할 알림 */
+    private void announceTo(Party party, Player p) {
+        Set<Role> roles = rolesOf(party, p.getUniqueId());
+        Msg.title(p, "<gold>내 역할", "<roles>", Msg.NORMAL, Msg.pm("roles", Msg.roles(roles)));
+        String summary = roleSummary(party);
+        if (summary != null) Msg.send(p, "<gray>파티 역할: <summary>", Msg.pm("summary", summary));
+    }
+
+    /** 파티원에게 알림 (except 는 제외) */
+    private static void sendParty(Party party, Player except, String text, TagResolver... resolvers) {
+        for (Player p : party.onlineMembers()) {
+            if (!p.equals(except)) Msg.send(p, text, resolvers);
+        }
+    }
+
     // ------------------------------------------------------------------ 종료
 
     public void win(Party party, Player achiever) {
+        if (!isRunning() || attendance.isEliminated(party.id())) return;
+        finish(party, achiever.getName() + "님이 목표 " + goal.displayName() + " 달성", achiever);
+    }
+
+    /** 우승 처리 후 축하 시간 → 대기실 귀환 */
+    private void finish(Party party, String reason, Player achiever) {
         if (!isRunning()) return;
         String time = Msg.time(elapsedSeconds);
         for (Player p : Bukkit.getOnlinePlayers()) {
             boolean mine = party.isMember(p.getUniqueId());
-            Msg.title(p, mine ? "<gold><bold>우승!" : "<red>패배", "<yellow><party></yellow> <gray>목표 달성 (<time>)", Msg.LONG,
-                    Msg.p("party", party.name()), Msg.p("time", time));
+            Msg.title(p, mine ? "<gold><bold>우승!" : "<red>패배", "<yellow><party></yellow> <gray><reason> (<time>)", Msg.LONG,
+                    Msg.p("party", party.name()), Msg.p("reason", achiever != null ? "목표 달성" : reason),
+                    Msg.p("time", time));
             p.playSound(p.getLocation(), mine ? Sound.UI_TOAST_CHALLENGE_COMPLETE : Sound.ENTITY_WITHER_DEATH, 1f, 1f);
         }
-        Msg.broadcast("<gold><bold><party> 우승!</bold></gold> <gray><player>님이 목표 <white><goal></white> 달성 · 소요 <time>",
-                Msg.p("party", party.name()), Msg.p("player", achiever.getName()),
-                Msg.p("goal", goal.displayName()), Msg.p("time", time));
+        Msg.broadcast("<gold><bold><party> 우승!</bold></gold> <gray><reason> · 소요 <time>",
+                Msg.p("party", party.name()), Msg.p("reason", reason), Msg.p("time", time));
 
         // 잠시 축하 시간 후 대기실로 귀환 (그동안 역할 제한 없음)
         cancelTask();
@@ -301,6 +512,7 @@ public final class GameManager {
         }
         worlds.destroy(lobby.location(), asyncDelete);
         penalties.reset();
+        attendance.reset(0);
         if (hadWorld) Msg.broadcast("<green>대기실로 이동했습니다. 야생 월드는 초기화되었습니다.");
         state = GameState.LOBBY;
     }
@@ -310,10 +522,5 @@ public final class GameManager {
             task.cancel();
             task = null;
         }
-    }
-
-    /** 파티원의 현재 역할 (사이드바 등 표시용, 더미 포함) */
-    public Set<Role> rolesOf(Party party, UUID member) {
-        return party.rolesOf(member, rotation);
     }
 }

@@ -73,7 +73,11 @@ public abstract class SubcommandCommand implements BasicCommand {
     @Override
     public final void execute(CommandSourceStack source, String[] args) {
         CommandSender sender = source.getExecutor() instanceof Player p ? p : source.getSender();
-        Sub sub = args.length == 0 ? null : subs.get(args[0].toLowerCase(Locale.ROOT));
+        if (args.length == 0) {
+            noArgs(sender);
+            return;
+        }
+        Sub sub = subs.get(args[0].toLowerCase(Locale.ROOT));
         if (sub == null) {
             help(sender);
             return;
@@ -81,7 +85,12 @@ public abstract class SubcommandCommand implements BasicCommand {
         sub.handler().run(sender, Arrays.copyOfRange(args, 1, args.length));
     }
 
-    private void help(CommandSender sender) {
+    /** 하위 명령 없이 입력했을 때 (기본: 도움말) */
+    protected void noArgs(CommandSender sender) {
+        help(sender);
+    }
+
+    protected final void help(CommandSender sender) {
         String usages = subs.entrySet().stream()
                 .map(e -> "/" + label + " " + e.getKey() + (e.getValue().usage().isEmpty() ? "" : " " + e.getValue().usage()))
                 .collect(Collectors.joining("  ·  "));

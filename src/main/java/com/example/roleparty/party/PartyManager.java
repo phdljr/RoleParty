@@ -64,10 +64,30 @@ public final class PartyManager {
         return added;
     }
 
+    /** 받은 초대 (파티가 사라졌으면 null) */
+    public Party pendingInvite(UUID uuid) {
+        Party party = invites.get(uuid);
+        return party != null && parties.contains(party) ? party : null;
+    }
+
     public void leave(Player player) {
-        Party party = byPlayer.remove(player.getUniqueId());
-        if (party == null) return;
-        party.remove(player.getUniqueId());
+        Party party = byPlayer.get(player.getUniqueId());
+        if (party != null) removeMember(party, player.getUniqueId());
+    }
+
+    /** 파티원(더미 포함) 내보내기 */
+    public void kick(Party party, UUID member) {
+        if (party.isMember(member)) removeMember(party, member);
+    }
+
+    /** @return 넘겼으면 true (파티원이 아니거나 더미·현재 파티장이면 false) */
+    public boolean transferLeader(Party party, UUID member) {
+        return party.setLeader(member);
+    }
+
+    private void removeMember(Party party, UUID member) {
+        byPlayer.remove(member, party);
+        party.remove(member);
         if (party.size() == 0) {
             parties.remove(party);
             invites.values().removeIf(p -> p == party);

@@ -1,11 +1,13 @@
 package com.example.roleparty.party;
 
 import com.example.roleparty.game.Role;
+import com.example.roleparty.game.RoleAssignment;
 import com.example.roleparty.util.Msg;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -135,9 +137,89 @@ class PartyRoleTest {
     }
 
     @Test
+    @DisplayName("파티장 넘기기: 실제 파티원에게만, 더미·비파티원·현재 파티장은 불가")
+    void transferLeader() {
+        Party party = partyOf(2);
+        UUID leader = party.leader();
+        UUID other = party.members().get(1);
+        UUID dummy = party.addDummy("더미1");
+        assertFalse(party.setLeader(dummy));
+        assertFalse(party.setLeader(UUID.randomUUID()));
+        assertFalse(party.setLeader(leader));
+        assertTrue(party.setLeader(other));
+        assertEquals(other, party.leader());
+    }
+
+    @Test
+    @DisplayName("더미 강퇴하면 더미 수도 줄어듦")
+    void removeDummy() {
+        Party party = partyOf(1);
+        UUID dummy = party.addDummy("더미1");
+        party.addDummy("더미2");
+        party.remove(dummy);
+        assertEquals(2, party.size());
+        assertEquals(1, party.dummyCount());
+        assertFalse(party.isDummy(dummy));
+    }
+
+    @Test
     @DisplayName("시간 표시 형식 m:ss")
     void timeFormat() {
         assertEquals("3:00", Msg.time(180));
         assertEquals("0:09", Msg.time(9));
+    }
+
+    @Test
+    @DisplayName("3인 중 1명 접속 끊김: 남은 2명이 세 역할을 빠짐없이 나눠 맡음")
+    void offlineMemberRolesReassigned() {
+        Party party = partyOf(3);
+        UUID gone = party.members().get(1);
+        java.util.function.Predicate<UUID> active = id -> !id.equals(gone);
+        for (int rotation = 0; rotation < 6; rotation++) {
+            assertTrue(party.rolesOf(gone, rotation, active).isEmpty(), "나간 사람은 역할 없음");
+            EnumSet<Role> seen = EnumSet.noneOf(Role.class);
+            int total = 0;
+            for (UUID m : party.members()) {
+                Set<Role> roles = party.rolesOf(m, rotation, active);
+                total += roles.size();
+                seen.addAll(roles);
+            }
+            assertEquals(EnumSet.allOf(Role.class), seen);
+            assertEquals(Role.values().length, total);
+        }
+    }
+
+    @Test
+    @DisplayName("역할 담당자 조회는 rolesOf 와 일치, 전원 끊기면 담당자 없음")
+    void holderMatchesRoles() {
+        for (int size : new int[]{3, 4, 6}) {
+            Party party = partyOf(size);
+            UUID gone = party.members().get(0);
+            java.util.function.Predicate<UUID> active = id -> !id.equals(gone);
+            for (RoleAssignment.Mode mode : RoleAssignment.Mode.values()) {
+                for (int rotation = 0; rotation < 6; rotation++) {
+                    for (Role role : Role.values()) {
+                        List<UUID> holders = party.holdersOf(role, rotation, active, mode);
+                        assertFalse(holders.isEmpty(), "모든 역할에 담당자가 있어야 함");
+                        for (UUID holder : holders) assertTrue(party.rolesOf(holder, rotation, active, mode).contains(role));
+                    }
+                    for (UUID s : party.supporters(rotation, active, mode)) {
+                        assertTrue(party.rolesOf(s, rotation, active, mode).isEmpty());
+                    }
+                }
+            }
+            assertTrue(party.holdersOf(Role.BREAKER, 0, id -> false, RoleAssignment.Mode.SHARE).isEmpty());
+        }
+    }
+
+    @Test
+    @DisplayName("모두 접속 중이면 재배정 판정과 기본 배정이 같음")
+    void allActiveSameAsDefault() {
+        Party party = partyOf(3);
+        for (int rotation = 0; rotation < 5; rotation++) {
+            for (UUID m : party.members()) {
+                assertEquals(party.rolesOf(m, rotation), party.rolesOf(m, rotation, id -> true));
+            }
+        }
     }
 }

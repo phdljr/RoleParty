@@ -4,6 +4,7 @@ import com.example.roleparty.config.Settings;
 import com.example.roleparty.game.GameManager;
 import com.example.roleparty.game.GameState;
 import com.example.roleparty.game.Goal;
+import com.example.roleparty.game.GoalPool;
 import com.example.roleparty.lobby.LobbyService;
 import com.example.roleparty.lobby.LobbyWorld;
 import com.example.roleparty.party.Party;
@@ -40,7 +41,8 @@ public final class GameCommand extends SubcommandCommand {
                 ? startingWith(args[0], Arrays.stream(Goal.values()).map(g -> g.name().toLowerCase(Locale.ROOT)))
                 : List.of());
         sub("stop", "", (sender, args) -> stop(sender));
-        playerSub("settings", "", (player, args) -> settingsGui.open(player));
+        playerSub("settings", "", (player, args) -> settingsGui.openSettings(player));
+        playerSub("goals", "", (player, args) -> settingsGui.openGoals(player));
         sub("rotate", "", (sender, args) -> rotate(sender));
         sub("status", "", (sender, args) -> status(sender));
         playerSub("testparty", "", (player, args) -> testParty(player));
@@ -75,10 +77,9 @@ public final class GameCommand extends SubcommandCommand {
     private void start(CommandSender sender, String[] args) {
         Goal forced = null;
         if (args.length >= 1) {
-            try {
-                forced = Goal.valueOf(args[0].toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException ex) {
-                Msg.send(sender, "<red>알 수 없는 목표입니다: <goals>", Msg.p("goals", Arrays.toString(Goal.values())));
+            forced = GoalPool.byName(args[0]);
+            if (forced == null) {
+                Msg.send(sender, "<red>알 수 없는 목표입니다. <gray>/game goals 메뉴나 탭 자동완성으로 확인하세요.");
                 return;
             }
         }

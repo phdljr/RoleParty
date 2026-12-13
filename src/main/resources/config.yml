@@ -1,19 +1,57 @@
 # ===== RoleParty 설정 =====
 
-# 파티 최대 인원
+# 파티 최대 인원 (1~9, 4명 이상이면 아래 roles.extra-members 참고)
 party-size: 3
 # true 면 모든 파티가 party-size 명을 채워야 게임 시작 가능 (혼자 테스트할 땐 false)
 require-full-party: true
 
+# 관리자 없이 플레이어가 게임 시작
+#  파티장이 /party ready (또는 /party 메뉴의 '게임 준비' 버튼)를 누르고,
+#  파티가 min-parties 개 이상이면서 모든 파티가 준비되면 자동으로 시작 (목표는 무작위)
+#  파티원이 들어오거나 나가면 그 파티의 준비는 풀립니다. 관리자는 언제든 /game start 가능.
+player-start:
+  enabled: true
+  min-parties: 1
+
 # 역할 교대 주기(초)와 교대 전 경고 시점(초)
 role-rotation-seconds: 180
 rotation-warning-seconds: 10
+
+# 파티원이 3명보다 많을 때 역할 배정 (party-size 를 4 이상으로 할 때)
+#  SHARE  : 모두 역할 1개씩, 같은 역할을 여럿이 함께 맡음 (4명 2·1·1 / 5명 2·2·1 / 6명 2·2·2, 짝은 교대마다 바뀜)
+#  SUPPORT: 3명만 역할을 맡고 나머지는 '지원' (조합·상자·줍기·먹기 같은 공용 행동만 가능)
+# 어느 방식이든 교대할 때마다 자리가 한 칸씩 돌아 모두가 모든 자리를 거칩니다.
+roles:
+  extra-members: SHARE
 
 # 역할 위반 페널티
 penalty:
   damage: 2.0          # 2.0 = 하트 1칸
   min-health: 1.0      # 이 체력 아래로는 깎지 않음 (1.0 = 하트 반 칸) -> 페널티로는 죽지 않음
   cooldown-ms: 1000    # 페널티 최소 간격
+  can-kill: false      # true 면 페널티로 죽을 수 있음 (min-health 무시)
+  whole-party: true    # true 면 위반한 사람의 파티원 전체가 페널티를 받음 (cooldown 도 파티 단위)
+
+# 무작위 후보에서 뺄 목표 (목록에 없는 목표는 모두 후보, /game goals 메뉴에서도 관리)
+# 새 목표가 추가되면 자동으로 후보에 들어갑니다.
+# 기본: DIAMOND, IRON_GOLEM, ENTER_NETHER, VILLAGER_TRADE, BLAZE_ROD, CAKE, ENDER_PEARL, TAME_WOLF, IRON_ARMOR, ENCHANT
+# 아이템: GOLDEN_APPLE, DIAMOND_PICKAXE, EMERALD, COMPASS, SPYGLASS, HONEY_BOTTLE, PUMPKIN_PIE, BOOKSHELF, SHIELD
+# 모으기: WOOL_COLORS, COOKED_FOODS, LOG_STACK, LEVEL_15 / 이동: SKY_HIGH, DEEP_DOWN
+# 행동: SNOW_GOLEM, TAME_HORSE, TAME_CAT, BREED_ANIMALS, CATCH_FISH
+# BLAZE_ROD, ENDER_PEARL 은 몬스터가 필요하니 난이도가 평화로움이면 빼 두세요.
+goals:
+  disabled: []
+
+# 게임 중 접속이 끊겼을 때
+disconnect:
+  # true: 나간 파티원의 역할을 접속 중인 파티원이 나눠 맡음 (돌아오면 다시 나눔)
+  reassign-roles: true
+  # 파티원 전원이 이 시간(초) 넘게 접속하지 않으면 탈락 (0 = 탈락 없음)
+  # 다른 파티가 모두 탈락하면 남은 파티가 우승
+  forfeit-seconds: 300
+
+# true: 이름표·탭 목록의 역할을 모두에게 표시 / false: 같은 파티원에게만
+show-roles-to-all: true
 
 # 게임 시작 카운트다운(초) - 야생 월드 생성이 끝난 뒤 시작
 countdown-seconds: 5
@@ -38,4 +76,7 @@ lobby:
   world-name: roleparty_lobby
   # 대기실 게임모드 (관리자 권한이 없는 사람에게 적용)
   gamemode: ADVENTURE
+  # true: 대기실에서 플레이어끼리 공격 가능 (그 외 피해는 없음, 죽어도 아이템 유지 후 대기실에서 부활)
+  #       게임 월드의 PvP 는 이 설정과 관계없이 금지
+  pvp: false
   # 처음 오는 위치는 경기장 중앙. 바꾸려면 콜로세움 안에서 /game setlobby

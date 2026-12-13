@@ -4,6 +4,7 @@ import com.example.roleparty.game.GameManager;
 import com.example.roleparty.lobby.LobbyService;
 import com.example.roleparty.party.Party;
 import com.example.roleparty.party.PartyManager;
+import com.example.roleparty.util.Attackers;
 import com.example.roleparty.util.Msg;
 import com.example.roleparty.util.Permissions;
 import org.bukkit.GameMode;
@@ -16,17 +17,18 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.FoodLevelChangeEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
 /**
- * 대기실 / 접속 / 리스폰
- *  - 대기실: 피해·배고픔 없음, 관리자 외 블럭 부수기/놓기 금지, 콜로세움 밖으로 이동 불가
- *  - 접속: 게임 중인 파티원은 게임 월드로, 나머지는 대기실로
+ * 대기실 / 리스폰
+ *  - 대기실: 피해·배고픔 없음 (lobby.pvp 를 켜면 플레이어끼리 공격만 허용), 관리자 외 블럭 부수기/놓기 금지, 콜로세움 밖으로 이동 불가
+ *  - 접속·퇴장 처리는 ConnectionListener
  *  - 리스폰: 게임 중 파티원은 게임 월드(침대 또는 파티 시작 지점), 그 외 대기실
  */
 public final class LobbyListener implements Listener {
@@ -42,24 +44,6 @@ public final class LobbyListener implements Listener {
     }
 
     // ---------------------------------------------------------------- 접속 / 리스폰
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent e) {
-        Player p = e.getPlayer();
-        if (game.isPlaying(p)) {
-            // 게임 도중 다시 들어온 파티원: 게임 월드에 있으면 그대로, 아니면 파티 시작 지점으로
-            Party party = parties.get(p);
-            if (!game.worlds().isGameWorld(p.getWorld()) && party.spawn() != null) p.teleport(party.spawn());
-            return;
-        }
-        // 게임과 무관하거나 이미 끝난 게임 월드에 남아 있던 사람 → 대기실
-        if (!lobby.isLobbyWorld(p.getWorld()) || game.worlds().isGameWorld(p.getWorld())) {
-            lobby.send(p);
-            return;
-        }
-        lobby.applyGameMode(p);
-        if (!lobby.isInsideArea(p.getLocation())) p.teleport(lobby.location());
-    }
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onRespawn(PlayerRespawnEvent e) {
@@ -83,8 +67,23 @@ public final class LobbyListener implements Listener {
     @EventHandler(ignoreCancelled = true)
     public void onDamage(EntityDamageEvent e) {
         if (!(e.getEntity() instanceof Player p) || !inLobby(p.getWorld())) return;
+        // 대기실 PvP 가 켜져 있으면 다른 플레이어의 공격(발사체 포함)만 허용, 낙하·공허 등 다른 피해는 계속 없음
+        if (lobby.pvpEnabled() && e instanceof EntityDamageByEntityEvent byEntity) {
+            Player attacker = Attackers.of(byEntity.getDamager());
+            if (attacker != null && !attacker.equals(p)) return;
+        }
         e.setCancelled(true);
         if (e.getCause() == EntityDamageEvent.DamageCause.VOID) p.teleport(lobby.location());
+    }
+
+    /** 대기실에서 죽으면 아이템·경험치를 떨어뜨리지 않음 (부활은 onRespawn 에서 대기실로) */
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onDeath(PlayerDeathEvent e) {
+        if (!inLobby(e.getPlayer().getWorld())) return;
+        e.setKeepInventory(true);
+        e.getDrops().clear();
+        e.setKeepLevel(true);
+        e.setDroppedExp(0);
     }
 
     @EventHandler(ignoreCancelled = true)

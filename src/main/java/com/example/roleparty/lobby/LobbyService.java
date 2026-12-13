@@ -54,6 +54,11 @@ public final class LobbyService {
         settings.saveLobby(loc);
     }
 
+    /** 대기실에서 플레이어끼리 공격 가능 여부 */
+    public boolean pvpEnabled() {
+        return settings.lobbyPvp();
+    }
+
     public GameMode gameMode() {
         return settings.lobbyGameMode();
     }

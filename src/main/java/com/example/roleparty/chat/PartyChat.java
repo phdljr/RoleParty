@@ -34,6 +34,10 @@ public final class PartyChat implements Listener {
         this.parties = parties;
     }
 
+    public boolean isPartyMode(Player player) {
+        return partyMode.contains(player.getUniqueId());
+    }
+
     /** 파티 채팅 모드 전환. @return 켜졌으면 true */
     public boolean toggleMode(Player player) {
         if (partyMode.remove(player.getUniqueId())) return false;

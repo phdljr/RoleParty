@@ -65,9 +65,24 @@ public final class Msg {
         return "<" + c + ">" + inner + "</" + c + ">";
     }
 
+    /** 역할이 없는 파티원 (3명 초과 + '남는 사람은 지원' 방식) */
+    public static final String SUPPORT = "<gray>지원</gray>";
+
+    /** 역할 이름들, 역할이 없으면 '지원' */
     public static String roles(Set<Role> roles) {
-        if (roles.isEmpty()) return "<gray>없음</gray>";
+        if (roles.isEmpty()) return SUPPORT;
         return roles.stream().map(Role::mini).collect(Collectors.joining("<gray>+</gray>"));
+    }
+
+    /** 역할로 할 수 있는 행동 설명 (일반 텍스트) */
+    public static String roleDescription(Set<Role> roles) {
+        if (roles.isEmpty()) return "조합·상자·줍기·먹기 같은 공용 행동만 가능";
+        return String.join(" / ", roles.stream().map(Role::description).toList());
+    }
+
+    /** 값 텍스트에 꺾쇠가 섞여도 MiniMessage 태그로 해석되지 않게 */
+    public static String escape(String text) {
+        return text.replace("<", "\\<");
     }
 
     public static String time(int seconds) {

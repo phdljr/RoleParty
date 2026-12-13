@@ -1,110 +1,137 @@
 package com.example.roleparty.command;
 
 import com.example.roleparty.game.GameManager;
-import com.example.roleparty.game.GameState;
+import com.example.roleparty.game.PlayerStart;
 import com.example.roleparty.party.Party;
 import com.example.roleparty.party.PartyManager;
+import com.example.roleparty.party.PartyService;
+import com.example.roleparty.ui.party.PartyMenus;
 import com.example.roleparty.util.Msg;
+import com.example.roleparty.util.Permissions;
 import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** /party create | invite <플레이어> | accept | leave | list */
+/**
+ * /party            : 파티 메뉴 열기
+ * /party create | invite <플레이어> | accept | leave | kick <파티원> | leader <파티원> | ready | list | roles | help
+ */
 public final class PartyCommand extends SubcommandCommand {
 
+    private final PartyService service;
     private final PartyManager parties;
+    private final PartyMenus menus;
     private final GameManager game;
+    private final PlayerStart playerStart;
 
-    public PartyCommand(PartyManager parties, GameManager game) {
+    public PartyCommand(PartyService service, PartyMenus menus, GameManager game, PlayerStart playerStart) {
         super("party");
-        this.parties = parties;
+        this.service = service;
+        this.parties = service.parties();
+        this.menus = menus;
         this.game = game;
+        this.playerStart = playerStart;
 
-        playerSub("create", "", this::create);
+        playerSub("create", "", (p, args) -> service.create(p));
         playerSub("invite", "<플레이어>", this::invite,
                 args -> args.length == 1
                         ? startingWith(args[0], Bukkit.getOnlinePlayers().stream().map(Player::getName))
                         : List.of());
-        playerSub("accept", "", this::accept);
-        playerSub("leave", "", this::leave);
-        sub("list", "", (sender, args) -> list(sender));
+        playerSub("accept", "", (p, args) -> service.accept(p));
+        playerSub("leave", "", (p, args) -> service.leave(p));
+        playerSub("kick", "<파티원>", (p, args) -> withMember(p, args, service::kick), this::suggestMembers);
+        playerSub("leader", "<파티원>", (p, args) -> withMember(p, args, service::transferLeader), this::suggestMembers);
+        playerSub("menu", "", (p, args) -> menus.openParty(p));
+        // 플레이어는 목록 메뉴, 콘솔은 채팅 목록
+        sub("list", "", (sender, args) -> {
+            if (sender instanceof Player player) menus.openList(player);
+            else list(sender);
+        });
+        playerSub("ready", "", (p, args) -> playerStart.toggle(p));
+        sub("roles", "", (sender, args) -> roles(sender));
+        sub("help", "", (sender, args) -> help(sender));
     }
 
-    /** 파티 구성 변경은 대기 중에만 */
-    private boolean inLobby(Player player) {
-        if (game.state() == GameState.LOBBY) return true;
-        Msg.send(player, "<red>게임 중에는 파티를 바꿀 수 없습니다.");
-        return false;
-    }
-
-    private void create(Player player, String[] args) {
-        if (!inLobby(player)) return;
-        if (parties.get(player) != null) {
-            Msg.send(player, "<red>이미 파티에 속해 있습니다. <white>/party leave</white> 후 다시 시도하세요.");
-            return;
-        }
-        Party party = parties.create(player);
-        Msg.send(player, "<green><party>를 만들었습니다. <white>/party invite <이름></white> 으로 초대하세요.",
-                Msg.p("party", party.name()));
+    @Override
+    protected void noArgs(CommandSender sender) {
+        if (sender instanceof Player player) menus.openParty(player);
+        else help(sender);
     }
 
     private void invite(Player player, String[] args) {
-        if (!inLobby(player)) return;
-        Party party = parties.get(player);
-        if (party == null) { Msg.send(player, "<red>먼저 <white>/party create</white> 로 파티를 만드세요."); return; }
-        if (!party.leader().equals(player.getUniqueId())) { Msg.send(player, "<red>파티장만 초대할 수 있습니다."); return; }
-        if (args.length < 1) { Msg.send(player, "<red>사용법: /party invite <플레이어>"); return; }
-        if (party.size() >= parties.maxSize()) { Msg.send(player, "<red>파티가 가득 찼습니다."); return; }
-        Player target = Bukkit.getPlayerExact(args[0]);
-        if (target == null) { Msg.send(player, "<red>접속 중인 플레이어가 아닙니다."); return; }
-        if (parties.get(target) != null) { Msg.send(player, "<red>그 플레이어는 이미 파티에 속해 있습니다."); return; }
-
-        parties.invite(party, target);
-        Msg.send(player, "<green><name>님을 초대했습니다.", Msg.p("name", target.getName()));
-        Msg.send(target, "<yellow><party>에서 초대했습니다. <click:run_command:'/party accept'><green><u>[수락]</u></green></click> <gray>(/party accept)",
-                Msg.p("party", party.name()));
-    }
-
-    private void accept(Player player, String[] args) {
-        if (!inLobby(player)) return;
-        if (parties.get(player) != null) { Msg.send(player, "<red>이미 파티에 속해 있습니다."); return; }
-        Party party = parties.accept(player);
-        if (party == null) { Msg.send(player, "<red>받은 초대가 없거나 파티가 가득 찼습니다."); return; }
-        for (Player p : party.onlineMembers()) {
-            Msg.send(p, "<green><name>님이 <party>에 합류했습니다. (<n>/<max>)",
-                    Msg.p("name", player.getName()), Msg.p("party", party.name()),
-                    Msg.p("n", party.size()), Msg.p("max", parties.maxSize()));
+        if (args.length < 1) {
+            Msg.send(player, "<red>사용법: /party invite \\<플레이어>");
+            return;
         }
+        service.invite(player, Bukkit.getPlayerExact(args[0]));
     }
 
-    private void leave(Player player, String[] args) {
-        if (!inLobby(player)) return;
-        Party party = parties.get(player);
-        if (party == null) { Msg.send(player, "<red>속한 파티가 없습니다."); return; }
-        parties.leave(player);
-        Msg.send(player, "<yellow>파티를 떠났습니다.");
-        for (Player p : party.onlineMembers()) {
-            Msg.send(p, "<yellow><name>님이 파티를 떠났습니다.", Msg.p("name", player.getName()));
+    @FunctionalInterface
+    private interface MemberAction {
+        boolean run(Player leader, UUID member);
+    }
+
+    /** 이름(더미 포함)으로 우리 파티원을 찾아 실행 */
+    private void withMember(Player player, String[] args, MemberAction action) {
+        if (args.length < 1) {
+            Msg.send(player, "<red>파티원 이름을 입력하세요.");
+            return;
         }
+        Party party = parties.get(player);
+        UUID target = party == null ? null : party.members().stream()
+                .filter(id -> PartyService.memberName(party, id).equalsIgnoreCase(args[0]))
+                .findFirst().orElse(null);
+        if (target == null) {
+            Msg.send(player, "<red>우리 파티에 <name>님이 없습니다.", Msg.p("name", args[0]));
+            return;
+        }
+        action.run(player, target);
     }
 
-    private void list(org.bukkit.command.CommandSender sender) {
-        if (parties.parties().isEmpty()) { Msg.send(sender, "<gray>파티가 없습니다."); return; }
+    private List<String> suggestMembers(String[] args) {
+        // 자동완성은 실행자를 모르므로 모든 파티원 이름을 후보로
+        if (args.length != 1) return List.of();
+        return startingWith(args[0], parties.parties().stream()
+                .flatMap(party -> party.members().stream().map(id -> PartyService.memberName(party, id))));
+    }
+
+    private void list(CommandSender sender) {
+        if (parties.parties().isEmpty()) {
+            Msg.send(sender, "<gray>파티가 없습니다.");
+            return;
+        }
         for (Party party : parties.parties()) {
-            String names = party.members().stream().map(id -> memberName(party, id)).collect(Collectors.joining(", "));
+            String names = party.members().stream().map(id -> PartyService.memberLabel(party, id))
+                    .collect(Collectors.joining(", "));
             Msg.send(sender, party.tagMini() + " " + party.paint("<party>") + " <gray>(<n>/<max>)</gray> <white><names>",
                     Msg.p("party", party.name()), Msg.p("n", party.size()),
                     Msg.p("max", parties.maxSize()), Msg.p("names", names));
         }
     }
 
-    private static String memberName(Party party, UUID id) {
-        if (party.isDummy(id)) return party.dummyName(id) + "(더미)";
-        OfflinePlayer op = Bukkit.getOfflinePlayer(id);
-        return op.getName() + (op.isOnline() ? "" : "(오프라인)");
+    /** 게임 중 파티별 역할 담당자 (설정에 따라 내 파티만 / 모든 파티, 관리자·콘솔은 항상 전부) */
+    private void roles(CommandSender sender) {
+        if (!game.isRunning()) {
+            Msg.send(sender, "<gray>게임 중에만 역할이 정해집니다.");
+            return;
+        }
+        Party mine = sender instanceof Player p ? parties.get(p) : null;
+        boolean seeAll = !(sender instanceof Player) || sender.hasPermission(Permissions.ADMIN);
+        int shown = 0;
+        Msg.send(sender, "<gold>역할 담당 <gray>(다음 교대까지 <white><t></white>)",
+                Msg.p("t", Msg.time(game.secondsUntilRotate())));
+        for (Party party : parties.parties()) {
+            if (!seeAll && !game.rolesVisible(party, mine)) continue;
+            String summary = game.roleSummary(party);
+            Msg.send(sender, party.tagMini() + " " + party.paint("<party>") + " <summary>",
+                    Msg.p("party", party.name()),
+                    Msg.pm("summary", summary != null ? summary : "<red>탈락</red>"));
+            shown++;
+        }
+        if (shown == 0) Msg.send(sender, "<gray>볼 수 있는 파티가 없습니다.");
     }
 }
